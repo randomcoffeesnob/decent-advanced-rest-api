@@ -1,7 +1,7 @@
 # The idea
 Before I even received my Decent Espresso Machine I was searching for possibilities to integrate the machine with Home Automation systems.
 
-On the diaspora I stubled upon the Web API created by Johanna Schander (https://github.com/decentespresso/de1app/tree/main/de1plus/plugins/web_api) and also the more detailed API by Henrik Pejer (https://github.com/pejer/decentespresso_module_system/tree/modules/modules/pejer_web_api). The second one was integrated directly to the app. So it will break with every update. Since there is a good working plugin system I thought this should be used.
+On the diaspora I stubled upon the Web API created by Mimoja (https://github.com/decentespresso/de1app/tree/main/de1plus/plugins/web_api) and also the more detailed API (https://github.com/pejer/decentespresso_module_system/tree/modules/modules/pejer_web_api). The second one was integrated directly to the app. So it will break with every update. Since there is a good working plugin system I thought this should be used.
 
 I talked to both and with their "blessing" I combined both ideas and added mine to it.
 

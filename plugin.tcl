@@ -47,19 +47,34 @@ namespace eval ::plugins::${plugin_name} {
 	}
 
 	proc ::wibble::unauthorized {state} {
-		dict set response status 403
-		dict set state response header content-type "" {application/json charset utf-8}
-		dict set response content "{status: \"unauthorized\"}"
+		dict set response status 401
+		dict set response header content-type {} application/json
+		dict set response content {"status":"unauthorized"}
 		sendresponse $response
 		return false;
 	}
 
 	# Utilities
+	proc ::wibble::return_error {status message} {
+		set content [::wibble::compile_json {dict status quoted message quoted} [dict create \
+			status error message $message]]
+		dict set response status $status
+		dict set response header content-type {} application/json
+		dict set response content "$content\n"
+		sendresponse $response
+	}
 
 	proc ::wibble::return_200_json {content} {
 		dict set response status 200
 		dict set response header content-type {} application/json
 		dict set response content "$content\n"
+		sendresponse $response
+	}
+
+	proc ::wibble::return_text {status content} {
+		dict set response status $status
+		dict set response header content-type {} text/plain
+		dict set response content $content
 		sendresponse $response
 	}
 	# from https://wiki.tcl-lang.org/page/JSON
@@ -76,8 +91,9 @@ namespace eval ::plugins::${plugin_name} {
                   foreach {key val} $data {
                       foreach {keymatch valtype} $spec {
                           if {[string match $keymatch $key]} {
-                              lappend json [subst {"$key":[
-                                  ::wibble::compile_json $valtype $val]}]
+                              lappend json [format {"%s":%s} \
+                                  [::wibble::escape_json $key] \
+                                  [::wibble::compile_json $valtype $val]]
                               break
                           }
                       }
@@ -97,11 +113,22 @@ namespace eval ::plugins::${plugin_name} {
                   return "\[[join $json ,]\]"
               }
               string {
-                  if {[string is double -strict $data]} {
+                  # Tcl accepts values such as NaN, Inf, 01 and 1. as doubles,
+                  # but those are not valid JSON numbers.
+                  if {[regexp {^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$} $data]} {
                       return $data
                   } else {
                       return "\"[::wibble::escape_json $data]\""
                   }
+              }
+              quoted {
+                  return "\"[::wibble::escape_json $data]\""
+              }
+              boolean {
+                  if {$data ni {true false}} {
+                      error "Invalid JSON boolean: $data"
+                  }
+                  return $data
               }
               default {error "Invalid type"}
           }
@@ -109,26 +136,26 @@ namespace eval ::plugins::${plugin_name} {
   }
 
 	proc ::wibble::escape_json {input_str} {
-    # Replace all newlines (\n) in the string with an escaped newline string
-		set output_str $input_str
-
-    # Escape backslashes
-    regsub -all {\\} $output_str {\\\\} output_str
-
-    # Escape double quotes
-    regsub -all {"} $output_str {\\"} output_str
-
-    # Escape forward slashes
-    regsub -all {/} $output_str {\\/} output_str
-
-    # Escape special control characters
-    regsub -all {\n} $output_str {\\n} output_str
-    regsub -all {\r} $output_str {\\r} output_str
-    regsub -all {\t} $output_str {\\t} output_str
-    regsub -all {\b} $output_str {\\b} output_str
-    regsub -all {\f} $output_str {\\f} output_str
-
-    # Return the escaped string
+    set output_str {}
+    foreach char [split $input_str {}] {
+      switch -- $char {
+        "\\" {append output_str {\\}}
+        "\"" {append output_str {\"}}
+        "\b" {append output_str {\b}}
+        "\f" {append output_str {\f}}
+        "\n" {append output_str {\n}}
+        "\r" {append output_str {\r}}
+        "\t" {append output_str {\t}}
+        default {
+          scan $char %c code
+          if {$code < 0x20} {
+            append output_str [format {\u%04x} $code]
+          } else {
+            append output_str $char
+          }
+        }
+      }
+    }
     return $output_str
   }
 	# Index endpoint
@@ -147,6 +174,25 @@ namespace eval ::plugins::${plugin_name} {
 	}
 
 	# Profile endpoints
+	proc ::wibble::profile_upload_filename {state} {
+		set filename [dict getnull $state request header filename]
+		if {$filename eq ""} {
+			return "[clock milliseconds].tcl"
+		}
+
+		# The value is supplied by the client. Only allow a plain profile
+		# filename; never allow a path or a different file type.
+		if {$filename in {. ..}
+		 || [string first "\x00" $filename] >= 0
+		 || [string first "/" $filename] >= 0
+		 || [string first "\\" $filename] >= 0
+		 || $filename ne [file tail $filename]
+		 || [string tolower [file extension $filename]] ne ".tcl"} {
+			error "invalid profile filename"
+		}
+
+		return $filename
+	}
 
 	proc ::wibble::profile {state } {
 		if { ![check_auth $state] } {
@@ -154,19 +200,19 @@ namespace eval ::plugins::${plugin_name} {
 		}
 		set method [dict get $state request method]		
 		if {$method eq "POST"} {
-      set rawheaders [dict get $state request rawheader]
-      set filenameIndex [lsearch $rawheaders "filename:*"]
-      if {$filenameIndex == -1 } {
-        set localfilename "[clock seconds].tcl"  
-      } else {
-        set localfilename  [lindex [split [lindex $rawheaders $filenameIndex] ": "] end]
-      }
+			if {[catch {set localfilename [::wibble::profile_upload_filename $state]} error]} {
+				::wibble::return_error 400 $error
+			}
 			set postdata [dict get $state request rawpost]
-			set path "[pwd]/profiles/$localfilename"
+			set profilesdir [file normalize [file join [pwd] profiles]]
+			set path [file normalize [file join $profilesdir $localfilename]]
+			if {[string first "$profilesdir/" "$path/"] != 0} {
+				::wibble::return_error 400 "invalid profile filename"
+			}
 			set fileId [open $path "w"]
 			puts -nonewline $fileId $postdata
 			close $fileId
-			::wibble::return_200_json "$localfilename written"
+			::wibble::return_200_json [::wibble::compile_json {quoted} "$localfilename written"]
 		}
 		if {$method eq "GET"} {
 		set path [dict get $state request path]
@@ -181,7 +227,7 @@ namespace eval ::plugins::${plugin_name} {
 				fconfigure $fd -translation binary
 				set content [read $fd]; close $fd
 				# ::wibble::return_200_json   [::wibble::compile_json {dict} $content]
-				::wibble::return_200_json $content
+				::wibble::return_text 200 $content
 			} else {
 				#If a profile is specified but does not exist, return all profiles
 				::wibble::return_200_json [::wibble::compile_json {list} $savedprofiles]
@@ -202,7 +248,7 @@ namespace eval ::plugins::${plugin_name} {
 				#The select_profile procedure accepts the profile name without file extension (.tcl)
 				set rootname [file rootname [file tail $profile]]
 				select_profile $rootname
-				::wibble::return_200_json "$profile"
+					::wibble::return_200_json [::wibble::compile_json {quoted} $profile]
 			} else {
 				::wibble::return_200_json [::wibble::compile_json {list} $savedprofiles]
 			}
@@ -224,7 +270,7 @@ namespace eval ::plugins::${plugin_name} {
 			set fd [open "[pwd]/history/$shot" r]
 			fconfigure $fd -translation binary
 			set content [read $fd]; close $fd
-			::wibble::return_200_json $content
+			::wibble::return_text 200 $content
 		} else {
 			set shotlist [glob -tails -directory [pwd]/history/ *.shot]
 			::wibble::return_200_json  [::wibble::compile_json "{list}" $shotlist]
@@ -236,21 +282,34 @@ namespace eval ::plugins::${plugin_name} {
     if { ![check_auth $state] } {
 			return;
 		}
-    set method [dict get $state request method]
+		set method [dict get $state request method]
+		set path [dict get $state request path]
+		set shot [lindex [split $path "/"] 4]
+		if {$shot eq ""} {
+			::wibble::return_error 400 "shot filename is required"
+		}
+		if {[string first "/" $shot] >= 0 || [string first "\\" $shot] >= 0
+		 || $shot ne [file tail $shot] || $shot in {. ..}} {
+			::wibble::return_error 400 "invalid shot filename"
+		}
+
     if { $method eq "PUT" } {
       return [set_next_shot_in_dye $state]
     }
-		set path [dict get $state request path]
-		set shot [lindex [split $path "/"] 4]
-    append shotName [lindex [split $shot "."] 0] ".json"
+		set shotName "[file rootname $shot].json"
+		set historydir [file normalize [file join [pwd] history_v2]]
+		set shotpath [file normalize [file join $historydir $shotName]]
+		if {[string first "$historydir/" "$shotpath/"] != 0} {
+			::wibble::return_error 400 "invalid shot filename"
+		}
 
-    if {$shotName != ""} {
-			set fd [open "[pwd]/history_v2/$shotName" r]
+		if {[file readable $shotpath]} {
+				set fd [open $shotpath r]
 			fconfigure $fd -translation binary
 			set content [read $fd]; close $fd
 			::wibble::return_200_json $content
 		} else {
-      ::wibble::return_200_json
+				::wibble::return_error 404 "shot not found"
     }
   }
 
@@ -276,7 +335,7 @@ namespace eval ::plugins::${plugin_name} {
       bean_notes
     }
     ::plugins::DYE::shots::source_next_from $shot {} $fields
-    ::wibble::return_200_json ""
+    ::wibble::return_200_json {}
   }
 
   proc ::wibble::history_sdb { state } {
@@ -422,7 +481,7 @@ namespace eval ::plugins::${plugin_name} {
 						dict set state_response is_active false
 					}
 					
-					::wibble::return_200_json [::wibble::compile_json {dict} $state_response]
+						::wibble::return_200_json [::wibble::compile_json {dict is_active boolean} $state_response]
 				}
 			}
 		}
@@ -436,7 +495,7 @@ namespace eval ::plugins::${plugin_name} {
 		 				start_sleep
 		 			}
 					 dict set state_change_response is_active false
-					 	::wibble::return_200_json [::wibble::compile_json {dict} $state_change_response]
+						::wibble::return_200_json [::wibble::compile_json {dict is_active boolean} $state_change_response]
 					
 					}
 					"true" {
@@ -444,7 +503,7 @@ namespace eval ::plugins::${plugin_name} {
 		 				start_idle
 		 			}
 					 dict set state_change_response is_active true
-					 	::wibble::return_200_json [::wibble::compile_json {dict} $state_change_response]
+						::wibble::return_200_json [::wibble::compile_json {dict is_active boolean} $state_change_response]
 				}
 				}
 				
@@ -462,7 +521,7 @@ namespace eval ::plugins::${plugin_name} {
 
 		::logging::flush_log
 
-		::wibble::return_200_json ""
+		::wibble::return_200_json {}
 	}
 
 

@@ -22,7 +22,7 @@
             },
             "statusUrl": {
                 "url": "http://DECENT-IP:8888/api/status",
-                "statusPattern": "{\"is_active\":\"true\"(,\"espresso_count\":[0-9]+,\"steaming_count\":[0-9]+})?",
+                "statusPattern": "{\"is_active\":true(,\"espresso_count\":[0-9]+,\"steaming_count\":[0-9]+})?",
                 "method": "GET"
             }
         
